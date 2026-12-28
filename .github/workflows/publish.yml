@@ -1,0 +1,142 @@
+name: Publish TypeScript SDK
+
+# Stages typescript/ on npm when main carries a version npm does not have. A
+# staged version is not installable until an npm maintainer approves it with
+# 2FA, on npmjs.com under Staged Packages or with `npm stage approve <id>`.
+# A push that leaves the version alone finds it published and stops, so the
+# release is the commit that changes "version" in typescript/package.json.
+#
+# Approve or reject a staged version before the next push that touches the
+# paths below. Until then npm reports the version as missing, so that push
+# tries to stage it again and fails. Approve staged versions oldest first: a
+# stable version takes the "latest" tag when it is approved.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/publish.yml"
+      - "typescript/package.json"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  # The same job that gates pull requests: build, type check, lint and the
+  # packed-tarball test.
+  check:
+    uses: ./.github/workflows/typescript.yml
+
+  publish:
+    needs: check
+    # A manual run from another branch would publish code that skipped review.
+    if: github.ref == 'refs/heads/main'
+    # The condition above lives in this file, so a branch can edit it away.
+    # The npm trusted publisher names this environment, and the environment
+    # deploys from main only, which a branch cannot change.
+    environment: npm
+    # npm trusted publishing accepts GitHub-hosted runners only.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # npm exchanges this job's OIDC token for the right to stage a version
+      # and signs the provenance statement with it; there is no npm token to
+      # store.
+      id-token: write
+    defaults:
+      run:
+        working-directory: typescript
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Read the package name and version
+        id: package
+        run: |
+          echo "name=$(node -p 'require("./package.json").name')" >> "$GITHUB_OUTPUT"
+          echo "version=$(node -p 'require("./package.json").version')" >> "$GITHUB_OUTPUT"
+
+      - name: Check whether npm already has this version
+        id: registry
+        env:
+          NAME: ${{ steps.package.outputs.name }}
+          VERSION: ${{ steps.package.outputs.version }}
+        run: |
+          if published="$(npm view "$NAME@$VERSION" version 2>"$RUNNER_TEMP/view.err")"; then
+            if [ "$published" = "$VERSION" ]; then
+              echo "$NAME@$VERSION is already on npm."
+              echo "publish=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "publish=true" >> "$GITHUB_OUTPUT"
+            fi
+          elif grep -q E404 "$RUNNER_TEMP/view.err"; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            cat "$RUNNER_TEMP/view.err"
+            exit 1
+          fi
+
+      # Every request reports the SDK version from a constant in the source.
+      - name: Check the version the SDK reports
+        if: steps.registry.outputs.publish == 'true'
+        env:
+          VERSION: ${{ steps.package.outputs.version }}
+        run: |
+          if ! grep -qF "const SDK_VERSION = \"$VERSION\";" src/internal/user-agent.ts; then
+            echo "::error::SDK_VERSION in src/internal/user-agent.ts is not $VERSION, the version in package.json"
+            exit 1
+          fi
+
+      - name: Build and pack
+        if: steps.registry.outputs.publish == 'true'
+        run: |
+          npm install --no-audit --no-fund
+          npm pack --pack-destination "$RUNNER_TEMP"
+
+      # Installs the tarball the way a customer would and imports it, so a
+      # wrong "exports" path or a missing file fails here.
+      - name: Import the packed tarball
+        if: steps.registry.outputs.publish == 'true'
+        env:
+          NAME: ${{ steps.package.outputs.name }}
+        run: |
+          mkdir "$RUNNER_TEMP/consumer"
+          cd "$RUNNER_TEMP/consumer"
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund "$RUNNER_TEMP"/*.tgz
+          node --input-type=module -e '
+            const sdk = await import(process.env.NAME);
+            if (typeof sdk.Blacksmith !== "function") throw new Error("Blacksmith is not exported");
+          '
+
+      - name: Stage
+        if: steps.registry.outputs.publish == 'true'
+        env:
+          VERSION: ${{ steps.package.outputs.version }}
+        # A prerelease goes to "next" so "latest" stays on a stable version.
+        # A stable version passes no tag: npm then tags it "latest" itself and
+        # refuses a version lower than the current "latest", which an explicit
+        # --tag latest would move back.
+        #
+        # A version staged earlier and not yet approved is invisible to the
+        # registry check above, and npm refuses to stage it twice.
+        run: |
+          case "$VERSION" in
+            *-*) set -- --tag next ;;
+            *) set -- ;;
+          esac
+          if ! npm stage publish "$RUNNER_TEMP"/*.tgz --access public --provenance "$@"; then
+            echo "::error::npm did not stage $VERSION. If it is already staged, approve it, or reject it with \`npm stage reject <id>\` and re-run this workflow."
+            exit 1
+          fi

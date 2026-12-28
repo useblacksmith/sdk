@@ -1,0 +1,45 @@
+name: TypeScript SDK
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/typescript.yml"
+      - "typescript/**"
+  # No path filter, so "check" can be a required status on main: a pull
+  # request that never started it could not merge.
+  pull_request:
+  # The publish workflow calls this and publishes only when it passes.
+  workflow_call:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    defaults:
+      run:
+        working-directory: typescript
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+
+      # The unit tests are not mirrored; they run in the monorepo's CI.
+      - run: |
+          npm install --no-audit --no-fund
+          npm run build
+          npm run check:types
+          npm run check:lint
+
+      - name: Test the packed tarball
+        run: package-test/check.sh

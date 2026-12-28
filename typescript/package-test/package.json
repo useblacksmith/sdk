@@ -1,0 +1,11 @@
+{
+  "name": "sdk-package-test",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@arethetypeswrong/cli": "0.18.5",
+    "@types/node": "22.20.2",
+    "publint": "0.3.25",
+    "typescript": "5.9.3"
+  }
+}

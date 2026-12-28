@@ -1,0 +1,187 @@
+/** Exactly one of `cmd` / `shell`. */
+export interface ProcessSpec {
+  cmd?: string[];
+  shell?: string;
+  cwd?: string;
+  env?: Record<string, string>;
+  timeoutSeconds?: number;
+}
+
+export interface RequestOptions {
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+export interface StreamRequestOptions extends RequestOptions {
+  /**
+   * Fails the stream with `TimeoutError` when a body read waits this
+   * long (ms) for the next bytes; a slow consumer never counts as idle. Unset or
+   * `0` leaves the stream open indefinitely (the runtime's own idle timeout is
+   * disabled for streams).
+   */
+  idleTimeoutMs?: number;
+}
+
+export interface ExecOptions extends RequestOptions {
+  /**
+   * Id of the process the command runs under; defaults to a fresh `exec-<uuid>`.
+   * A caller that replays `exec` itself passes the same id again so the command
+   * still runs once.
+   */
+  processId?: string;
+  /**
+   * Called right before each request that starts the command, retries included, once its token is
+   * ready. A throw is final: the call rejects with what was thrown and sends nothing more, though an
+   * earlier attempt whose response was lost may have started the command: `mayHaveStarted` says so,
+   * and stays false after an attempt the sandbox rejected. That process is then killed, or left for
+   * a replay when the caller passed `processId`. The callback must be synchronous; returning a
+   * promise fails the call before the request is sent.
+   */
+  beforeDispatch?: (attempt: { mayHaveStarted: boolean }) => undefined;
+}
+
+export interface ImageRunOptions extends RequestOptions {
+  /**
+   * Sent as `Idempotency-Key`; a repeat with the same key and recipe returns the run the first
+   * call started and starts nothing. Generate it before the first attempt and reuse it on every
+   * retry, so a run whose start was cancelled or timed out after the API accepted it does not
+   * run the script twice.
+   */
+  idempotencyKey?: string;
+}
+
+export interface StartProcessOptions extends RequestOptions {
+  /**
+   * Id of the process; defaults to a fresh `proc-<uuid>`. A caller that replays
+   * `startProcess` itself passes the same id again so the command still starts once.
+   */
+  processId?: string;
+}
+
+export interface StreamOutputOptions extends StreamRequestOptions {
+  stream?: "stdout" | "stderr" | "both";
+  stdoutFrom?: number;
+  stderrFrom?: number;
+  /** Keep the stream open until the process exits. */
+  follow?: boolean;
+}
+
+export interface OutputDataChunk {
+  type: "stdout" | "stderr";
+  /** Byte offset of `data[0]` within that stream. */
+  offset: number;
+  data: Uint8Array;
+}
+
+/** Bytes `[from, to)` of `stream` were evicted before delivery. */
+export interface OutputGapChunk {
+  type: "gap";
+  stream: "stdout" | "stderr";
+  from: number;
+  to: number;
+}
+
+export interface OutputExitChunk {
+  type: "exit";
+  state: ProcessState;
+  exitCode: number | undefined;
+  signal: string | undefined;
+  timedOut: boolean;
+}
+
+export type OutputChunk = OutputDataChunk | OutputGapChunk | OutputExitChunk;
+
+/** Metadata from the `GET /fs/file` response headers. */
+export interface FileMetadata {
+  path: string;
+  /** Octal permission bits, e.g. `"0644"`. */
+  mode: string | undefined;
+  /** Advisory size from stat; the body may differ if the file changed mid-read. */
+  size: number | undefined;
+  lastModified: Date | undefined;
+  requestId: string | undefined;
+}
+
+export interface FileContent extends FileMetadata {
+  data: Uint8Array;
+}
+
+export interface FileStream extends FileMetadata {
+  stream: ReadableStream<Uint8Array>;
+}
+
+export type WriteFileBody = Uint8Array | string | ReadableStream<Uint8Array>;
+
+export interface WriteFileOptions extends RequestOptions {
+  /** Octal permission bits for a newly created file, e.g. `"0644"` or `0o644`. */
+  mode?: string | number;
+  mkdirParents?: boolean;
+}
+
+/**
+ * `running`: started and not yet exited. `exited`: finished (see `exitCode` / `signal`).
+ * `killed`: terminated by the sandbox host (timeout or `killProcess`). `lost`: the host lost
+ * track of the process and its state is unknown.
+ */
+export type ProcessState = "running" | "exited" | "killed" | "lost";
+
+export interface ProcessOutputStats {
+  /** Bytes produced so far; also the next offset. */
+  totalBytes: number;
+  /** Oldest offset still readable. */
+  retainedFrom: number;
+  /** `true` once bytes have been evicted (`retainedFrom > 0`). */
+  truncated: boolean;
+}
+
+export interface Process {
+  id: string;
+  state: ProcessState;
+  spec: ProcessSpec;
+  /** Pid inside the sandbox. */
+  pid?: number;
+  /** Present when `state` is `exited` or `killed`. 128+signal when signaled. */
+  exitCode?: number;
+  /** Terminating signal name (e.g. `SIGKILL`) when the process was signaled. */
+  signal?: string;
+  /** `true` when the process was killed for exceeding `timeoutSeconds`. */
+  timedOut?: boolean;
+  createdAt: Date;
+  startedAt?: Date;
+  finishedAt?: Date;
+  stdout: ProcessOutputStats;
+  stderr: ProcessOutputStats;
+}
+
+export interface ExecResult {
+  /**
+   * Absent only when `timedOut` is true and the process had not yet been seen to exit:
+   * the kill is under way but its exit status is unknown. 128+signal when signaled.
+   */
+  exitCode?: number;
+  signal?: string;
+  stdout: string;
+  stderr: string;
+  /** `true` if either stream lost bytes to the output buffer limit. */
+  truncated: boolean;
+  timedOut: boolean;
+  durationMs: number;
+}
+
+export interface PortExposure {
+  /** Guest TCP port. */
+  port: number;
+  hostname: string;
+  /** `https://<hostname>`. */
+  url: string;
+  createdAt: Date;
+}
+
+export interface FileInfo {
+  /** Absolute path inside the sandbox, as requested. */
+  path: string;
+  size: number;
+  /** Octal permission bits, e.g. `"0644"`. */
+  mode: string;
+  lastModified: Date;
+}

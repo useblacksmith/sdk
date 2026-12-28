@@ -2,7 +2,7 @@
 
 TypeScript SDK for Blacksmith sandboxes: create a VM, run commands, move files,
 stream process output, expose ports on public hostnames, stop/resume/delete.
-Node >= 20, ESM.
+Node >= 20.3, ESM.
 
 ## Install
 
